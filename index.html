@@ -1,0 +1,1837 @@
+<!DOCTYPE html>
+<html lang="fr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Studio Roadbook Vidéo Animé — Importateur GPX Universel</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Leaflet.js CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <!-- Polices Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --accent: #ff6b00;
+      --accent-glow: rgba(255, 107, 0, 0.55);
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #070b14;
+      font-family: 'Inter', sans-serif;
+      color: #f1f5f9;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .font-mono-hud { font-family: 'JetBrains Mono', monospace; }
+
+    /* Carte Leaflet plein écran avec grille de secours hors-ligne */
+    #map-viewport {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      perspective: 1100px;
+      background-color: #070b14;
+      z-index: 1;
+      transition: width 0.25s ease, height 0.25s ease;
+    }
+
+    #map {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #070b14;
+      background-image:
+        linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+      background-size: 36px 36px;
+      transform-origin: 50% 62%;
+      transition: transform 0.5s ease;
+      will-change: transform;
+    }
+
+    /* Mode Zoom 3D (Caméra de suivi inclinée façon drone / GPS 3D) */
+    body.mode-3d #map {
+      transform: rotateX(48deg) scale(1.32);
+    }
+
+    .leaflet-control-attribution {
+      background: rgba(7, 11, 20, 0.72) !important;
+      color: #94a3b8 !important;
+      font-size: 9px !important;
+      backdrop-filter: blur(4px);
+      border-top-left-radius: 6px;
+    }
+    .leaflet-control-attribution a { color: #cbd5e1 !important; }
+
+    /* Effet verre dépoli cockpit */
+    .hud-glass {
+      background: rgba(9, 14, 26, 0.86);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+    }
+
+    /* Marqueur de position lumineux */
+    .rider-dot {
+      position: relative;
+      width: 28px;
+      height: 28px;
+      border-radius: 9999px;
+      background: #070b14;
+      border: 3px solid var(--accent);
+      box-shadow: 0 0 0 3px rgba(0,0,0,0.6), 0 0 18px var(--accent-glow);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .rider-dot::after {
+      content: '';
+      position: absolute;
+      inset: -7px;
+      border-radius: 9999px;
+      border: 2px solid var(--accent);
+      opacity: 0.45;
+      animation: pulseRing 1.6s ease-out infinite;
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.8); opacity: 0.65; }
+      100% { transform: scale(1.45); opacity: 0; }
+    }
+
+    /* Badge REC clignotant pour l'export vidéo */
+    @keyframes recBlink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    .rec-dot-blink { animation: recBlink 1s ease-in-out infinite; }
+
+    /* Masquage interface pour mode OBS propre (touche H) */
+    .obs-hideable { transition: opacity 0.25s ease, transform 0.25s ease; }
+    body.obs-clean .obs-hideable {
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
+    body.obs-clean #obs-toast { opacity: 0.9; }
+
+    /* Zone Drag & Drop active */
+    .drop-active {
+      border-color: #ff6b00 !important;
+      background: rgba(255, 107, 0, 0.14) !important;
+    }
+
+    /* Mode Live Split (Carte + Roadbook Tulipe en direct) */
+    #live-tulipe-panel {
+      position: fixed;
+      z-index: 460;
+      background: #0f172a;
+      display: none;
+      flex-direction: column;
+      box-shadow: -8px 0 32px rgba(0, 0, 0, 0.55);
+    }
+    body.view-split #map-viewport { width: 62%; height: 100%; }
+    body.view-split #live-tulipe-panel {
+      display: flex;
+      top: 0; right: 0; bottom: 0;
+      width: 38%;
+      border-left: 2px solid #334155;
+    }
+    body.view-split header { right: calc(38% + 10px); }
+    body.view-split #bottom-dock {
+      left: 31%;
+      width: calc(62vw - 1.5rem);
+      max-width: 780px;
+    }
+
+    @media (max-width: 768px) {
+      body.view-split #map-viewport { width: 100%; height: 45%; }
+      body.view-split #live-tulipe-panel {
+        top: 45%; left: 0; right: 0; bottom: 0;
+        width: 100%; height: 55%;
+        border-left: none;
+        border-top: 2px solid #ff6b00;
+      }
+      body.view-split header { right: 0.5rem; }
+      body.view-split #bottom-dock {
+        left: 50%;
+        width: calc(100vw - 1rem);
+        bottom: calc(55% + 6px);
+      }
+    }
+
+    /* Case Tulipe active en direct */
+    .live-rb-case {
+      background: #ffffff;
+      color: #000000;
+      border: 2px solid #1e293b;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+    }
+    .live-rb-case.is-active {
+      border-color: #ff6b00 !important;
+      background-color: #fff7ed !important;
+      box-shadow: 0 0 0 3px rgba(255, 107, 0, 0.35);
+    }
+
+    /* Roadbook Tulipe A4 & Impression PDF */
+    #tulipe-overlay { background: #cbd5e1; color: #000000; }
+    .rb-sheet { background: #ffffff; color: #000000; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.22); }
+    .rb-table { width: 100%; border-collapse: collapse; table-layout: fixed; border: 2px solid #000; }
+    .rb-table td { border: 1.5px solid #000; vertical-align: middle; }
+    .rb-row { break-inside: avoid; page-break-inside: avoid; }
+
+    @media print {
+      @page { size: A4 portrait; margin: 8mm; }
+      html, body { overflow: visible !important; height: auto !important; background: #fff !important; }
+      #map, #live-tulipe-panel, header, #bottom-dock, #import-modal, #obs-toast, #tile-fallback-pill, .no-print {
+        display: none !important;
+      }
+      #tulipe-overlay { position: static !important; display: block !important; background: #fff !important; padding: 0 !important; }
+      .rb-sheet { box-shadow: none !important; padding: 0 !important; }
+      .rb-note-input { border: none !important; background: transparent !important; resize: none !important; }
+    }
+  </style>
+</head>
+<body class="relative select-none">
+
+  <!-- ===================================================================== -->
+  <!-- HUD SUPÉRIEUR COMPACT (Gauche) + VÉHICULE & LOGO SVG (Droite)         -->
+  <!-- ===================================================================== -->
+  <header class="obs-hideable fixed top-2.5 left-2.5 right-2.5 z-[500] flex items-start justify-between gap-2 pointer-events-none">
+    <!-- Bandeau Télémétrie Compact -->
+    <div id="hud-top-card" class="hud-glass rounded-2xl px-3 py-2 pointer-events-auto max-w-[calc(100vw-4.5rem)] sm:max-w-md">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="inline-block w-2 h-2 rounded-full shrink-0 animate-pulse" style="background-color: var(--accent);"></span>
+          <h2 id="track-title" class="text-xs sm:text-sm font-extrabold text-white truncate">Balade Herseaux 15 KM</h2>
+        </div>
+
+        <div class="flex items-center gap-1 shrink-0">
+          <button
+            id="btn-import-top"
+            class="flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold text-slate-950 transition hover:brightness-110 active:scale-95"
+            style="background-color: var(--accent);"
+            title="Importer un fichier GPX ou coller du code"
+          >
+            <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+            <span>Importer GPX</span>
+          </button>
+
+          <button
+            id="btn-toggle-details"
+            class="p-1 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-300 transition"
+            title="Déplier / replier les statistiques"
+          >
+            <svg id="chevron-details" class="w-3.5 h-3.5 transition-transform duration-200" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Métriques en direct -->
+      <div class="flex items-center gap-2.5 mt-1 text-[11px] font-mono-hud text-slate-200">
+        <span><strong id="hud-dist" class="text-white">0.00</strong><span class="text-slate-400">/<span id="hud-total-dist">0.00</span>km</span></span>
+        <span class="text-cyan-400"><strong id="hud-ele">-</strong>m</span>
+        <span class="text-emerald-400">+<strong id="hud-gain">0</strong>m</span>
+        <span class="text-orange-400"><strong id="hud-speed">-</strong><span class="text-[9px] text-slate-400">km/h</span></span>
+        <span id="pct-badge" class="ml-auto text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-orange-300 border border-orange-500/30">0%</span>
+      </div>
+
+      <!-- Détails repliables -->
+      <div id="hud-details-drawer" class="hidden mt-2 pt-2 border-t border-slate-700/60 grid grid-cols-2 gap-x-4 gap-y-1 text-[10px] font-mono-hud text-slate-300">
+        <div>ALT MIN : <strong id="stat-ele-min" class="text-white">-</strong></div>
+        <div>ALT MAX : <strong id="stat-ele-max" class="text-white">-</strong></div>
+        <div>D- : <strong id="stat-ele-loss" class="text-rose-300">-</strong></div>
+        <div>DURÉE : <strong id="stat-duration" class="text-white">-</strong></div>
+        <div>POINTS : <strong id="stat-points" class="text-white">0</strong></div>
+        <div>PARSEUR : <span id="parser-badge" class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px] font-bold">XML</span></div>
+      </div>
+    </div>
+
+    <!-- Logo SVG Véhicule & Sélecteur (Coin Supérieur Droit) -->
+    <div class="relative pointer-events-auto shrink-0 flex flex-col items-end gap-1.5">
+      <button
+        id="btn-vehicle-menu"
+        class="hud-glass rounded-2xl p-1.5 sm:px-3 sm:py-2 flex items-center gap-2 hover:border-slate-500 transition"
+        title="Changer de véhicule"
+      >
+        <div id="vehicle-logo-container" class="w-8 h-7 sm:w-9 sm:h-8 flex items-center justify-center shrink-0"></div>
+        <div class="hidden md:block text-left leading-tight">
+          <div id="vehicle-brand" class="text-[11px] font-extrabold text-white">Harley-Davidson</div>
+          <div id="vehicle-model" class="text-[9px] text-slate-400">Street Glide Special</div>
+        </div>
+      </button>
+
+      <!-- Badge Météo compact du jour de la vidéo (affiché quand l'onglet Météo est actif ou chargé) -->
+      <div id="weather-hud-pill" class="hidden hud-glass rounded-xl px-2.5 py-1.5 text-[10px] font-mono-hud flex items-center gap-2 border border-sky-500/35">
+        <span id="weather-hud-icon" class="text-sm leading-none">⛅</span>
+        <div class="leading-tight text-left">
+          <div class="text-white font-bold"><span id="weather-hud-temp">--</span>°C <span class="text-sky-300 font-normal" id="weather-hud-desc">--</span></div>
+          <div class="text-[9px] text-slate-400">Vent <span id="weather-hud-wind">--</span> km/h • <span id="weather-hud-date">--</span></div>
+        </div>
+      </div>
+
+      <div id="vehicle-dropdown" class="hidden absolute right-0 mt-1.5 w-44 hud-glass rounded-xl p-1.5 flex flex-col gap-1 z-[600]">
+        <button data-vehicle="harley" class="vehicle-btn text-left px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white bg-slate-700 border transition">Harley-Davidson</button>
+        <button data-vehicle="honda" class="vehicle-btn text-left px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-slate-300 hover:bg-slate-800 border border-transparent transition">Honda Shadow 125</button>
+        <button data-vehicle="mercedes" class="vehicle-btn text-left px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-slate-300 hover:bg-slate-800 border border-transparent transition">Mercedes Classe E</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Toast mode OBS -->
+  <div id="obs-toast" class="fixed top-3 left-1/2 -translate-x-1/2 z-[650] opacity-0 pointer-events-none transition-opacity hud-glass px-3 py-1 rounded-full text-[11px] font-semibold text-slate-200">
+    Mode OBS actif — appuyez sur <kbd class="px-1.5 py-0.5 rounded bg-slate-700 text-white font-mono-hud">H</kbd> pour réafficher
+  </div>
+
+  <!-- Alerte tuiles hors-ligne -->
+  <div
+    id="tile-fallback-pill"
+    class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-[640] hud-glass px-3 py-1 rounded-full text-[10px] font-medium text-slate-300 pointer-events-none"
+  >
+    Fond de carte indisponible : grille de secours active
+  </div>
+
+  <!-- Pilule d'enregistrement vidéo active (REC 00:00) -->
+  <div id="rec-indicator" class="hidden fixed top-3 left-1/2 -translate-x-1/2 z-[750] hud-glass border border-red-500/60 px-3 py-1.5 rounded-full flex items-center gap-2.5 shadow-2xl">
+    <span class="rec-dot-blink inline-block w-2.5 h-2.5 rounded-full bg-red-500 shadow-[0_0_10px_#ef4444]"></span>
+    <span class="font-mono-hud text-xs font-extrabold text-red-400 tracking-wider">REC <span id="rec-timer">00:00</span></span>
+    <span id="rec-format-badge" class="font-mono-hud text-[9px] font-bold px-1.5 py-0.5 rounded bg-red-500/20 text-red-200 border border-red-500/40">MP4</span>
+    <button id="btn-stop-rec" class="px-2.5 py-0.5 rounded-full bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold transition active:scale-95">
+      Stop &amp; Télécharger
+    </button>
+  </div>
+
+  <!-- Carte Leaflet plein écran (enveloppée pour la perspective 3D) -->
+  <div id="map-viewport">
+    <div id="map"></div>
+  </div>
+
+  <!-- Contrôles de Zoom + / - (masquables en mode OBS) -->
+  <div class="obs-hideable fixed right-2.5 top-1/2 -translate-y-1/2 z-[500] flex flex-col gap-1.5">
+    <button
+      id="btn-zoom-in"
+      type="button"
+      class="hud-glass w-10 h-10 rounded-xl flex items-center justify-center text-white text-xl font-bold hover:border-slate-400 active:scale-95 transition"
+      title="Zoom avant (+)"
+      aria-label="Zoom avant"
+    >
+      +
+    </button>
+    <button
+      id="btn-zoom-out"
+      type="button"
+      class="hud-glass w-10 h-10 rounded-xl flex items-center justify-center text-white text-xl font-bold hover:border-slate-400 active:scale-95 transition"
+      title="Zoom arrière (-)"
+      aria-label="Zoom arrière"
+    >
+      −
+    </button>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- FENÊTRE MODALE : FALLBACK CAPTURE VIDÉO MOBILE / WEBVIEW              -->
+  <!-- ===================================================================== -->
+  <div
+    id="rec-fallback-modal"
+    class="hidden fixed inset-0 z-[920] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md"
+    role="dialog"
+    aria-modal="true"
+  >
+    <div class="hud-glass rounded-3xl p-5 sm:p-6 max-w-md w-full border border-slate-600/80 shadow-2xl">
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-red-500/20 border border-red-500/40 flex items-center justify-center text-red-400 shrink-0">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="7" /></svg>
+          </div>
+          <div>
+            <h3 class="text-sm sm:text-base font-extrabold text-white">Capture directe non disponible</h3>
+            <p class="text-[11px] text-slate-400">Navigateur mobile ou WebView détecté</p>
+          </div>
+        </div>
+        <button id="btn-close-rec-fallback" class="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <p class="text-xs text-slate-300 mt-3 leading-relaxed">
+        Votre navigateur ne permet pas l'enregistrement vidéo direct (<code class="text-orange-300">getDisplayMedia</code>). Pour obtenir une vidéo MP4 propre de votre parcours :
+      </p>
+      <ol class="text-xs text-slate-300 mt-2 space-y-1.5 list-decimal list-inside bg-slate-900/70 p-3 rounded-xl border border-slate-700/70">
+        <li>Utilisez l'<strong>enregistreur d'écran intégré</strong> de votre téléphone (iOS/Android) ou <strong>OBS</strong> sur PC.</li>
+        <li>Cliquez ci-dessous pour lancer le <strong>mode Plein Écran sans HUD</strong> avec lecture automatique.</li>
+        <li>Touchez l'écran ou appuyez sur <kbd class="px-1 py-0.5 rounded bg-slate-700 text-white font-mono-hud">H</kbd> pour réafficher les commandes.</li>
+      </ol>
+
+      <div class="flex items-center justify-end gap-2 mt-4">
+        <button id="btn-cancel-rec-fallback" class="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 transition">
+          Fermer
+        </button>
+        <button id="btn-start-clean-autoplay" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 transition hover:brightness-110 active:scale-95" style="background-color: var(--accent);">
+          Auto-Play Plein Écran sans HUD
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- PANNEAU LATÉRAL / INFÉRIEUR : LIVE SPLIT ROADBOOK TULIPE              -->
+  <!-- ===================================================================== -->
+  <aside id="live-tulipe-panel" aria-label="Roadbook Tulipe en direct">
+    <div class="px-3 py-2 bg-slate-900 border-b border-slate-700/80 flex items-center justify-between gap-2 shrink-0">
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="inline-block w-2 h-2 rounded-full bg-orange-500 animate-pulse shrink-0"></span>
+        <span class="text-[11px] font-extrabold uppercase tracking-wider text-white truncate">Live Roadbook Tulipe</span>
+        <span id="live-case-counter" class="font-mono-hud text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-orange-300 border border-orange-500/30">1/1</span>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="btn-live-to-a4" class="text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-100 hover:bg-white text-slate-950 transition">A4 / PDF</button>
+        <button id="btn-close-split" class="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition" title="Fermer">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div id="live-tulipe-list" class="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 scroll-smooth"></div>
+  </aside>
+
+  <!-- ===================================================================== -->
+  <!-- BARRE DE CONTRÔLE INFÉRIEURE (Compacte, flex-wrap, 100% mobile)       -->
+  <!-- ===================================================================== -->
+  <footer id="bottom-dock" class="obs-hideable fixed bottom-2.5 left-1/2 -translate-x-1/2 z-[500] w-[calc(100vw-1rem)] max-w-4xl hud-glass rounded-2xl px-3 py-2 flex flex-col gap-1.5">
+    <!-- Slider de progression -->
+    <div id="progress-bar-container" class="relative w-full h-3 flex items-center cursor-pointer" title="Cliquer ou glisser pour naviguer">
+      <div class="w-full h-1.5 bg-slate-700/80 rounded-full overflow-hidden">
+        <div id="progress-fill" class="h-full rounded-full" style="width: 0%; background-color: var(--accent);"></div>
+      </div>
+      <div id="progress-thumb" class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-md" style="left: 0%; border: 2px solid var(--accent);"></div>
+    </div>
+
+    <!-- Commandes de lecture & modes (flex-wrap pour éviter toute coupure) -->
+    <div class="flex flex-wrap items-center justify-between gap-1.5">
+      <div class="flex flex-wrap items-center gap-1">
+        <button id="btn-play" class="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-950 transition hover:brightness-110 active:scale-95" style="background-color: var(--accent);">
+          <svg id="icon-play" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+          <svg id="icon-pause" class="w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" /></svg>
+          <span id="btn-play-label">Lecture</span>
+        </button>
+
+        <button id="btn-reset" class="p-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition" title="Réinitialiser">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" />
+          </svg>
+        </button>
+
+        <!-- Vitesses de lecture (lentes à rapides) -->
+        <div class="flex flex-wrap items-center bg-slate-900/80 rounded-xl p-0.5 border border-slate-700/60">
+          <button data-speed="0.02" class="speed-btn text-[10px] font-mono-hud font-semibold px-1.5 py-1 rounded-lg text-slate-400 hover:text-white">x0.02</button>
+          <button data-speed="0.05" class="speed-btn text-[10px] font-mono-hud font-semibold px-1.5 py-1 rounded-lg text-slate-400 hover:text-white">x0.05</button>
+          <button data-speed="0.1" class="speed-btn text-[10px] font-mono-hud font-semibold px-1.5 py-1 rounded-lg text-slate-400 hover:text-white">x0.1</button>
+          <button data-speed="0.25" class="speed-btn text-[10px] font-mono-hud font-semibold px-1.5 py-1 rounded-lg text-slate-400 hover:text-white">x0.25</button>
+          <button data-speed="0.5" class="speed-btn text-[10px] font-mono-hud font-semibold px-1.5 py-1 rounded-lg text-slate-400 hover:text-white">x0.5</button>
+          <button data-speed="1" class="speed-btn text-[10px] font-mono-hud font-bold px-1.5 py-1 rounded-lg bg-slate-700 text-white">x1</button>
+          <button data-speed="2" class="speed-btn text-[10px] font-mono-hud font-semibold px-1.5 py-1 rounded-lg text-slate-400 hover:text-white">x2</button>
+          <button data-speed="5" class="speed-btn text-[10px] font-mono-hud font-semibold px-1.5 py-1 rounded-lg text-slate-400 hover:text-white">x5</button>
+          <button data-speed="10" class="speed-btn text-[10px] font-mono-hud font-semibold px-1.5 py-1 rounded-lg text-slate-400 hover:text-white">x10</button>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1">
+        <!-- Bouton Mode Zoom 3D & Suivi caméra -->
+        <button id="btn-toggle-3d" class="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-cyan-300 border border-cyan-500/40 text-[10px] font-extrabold transition" title="Activer / désactiver le mode Zoom 3D incliné">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M12 2L2 7l10 5 10-5-10-5z" />
+            <path d="M2 17l10 5 10-5" />
+            <path d="M2 12l10 5 10-5" />
+          </svg>
+          <span>3D</span>
+        </button>
+
+        <button id="btn-toggle-follow" class="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[10px] font-semibold transition" title="Centrer automatiquement la caméra sur le curseur">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+          </svg>
+          <span class="hidden sm:inline">Suivi</span>
+        </button>
+
+        <!-- Sélecteur d'icône de traçage -->
+        <div class="relative">
+          <button id="btn-icon-menu" class="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] font-semibold transition" title="Changer l'icône du curseur de traçage">
+            <span id="current-icon-preview" class="w-3.5 h-3.5 flex items-center justify-center"></span>
+            <span class="hidden md:inline">Icône</span>
+          </button>
+          <div id="icon-dropdown" class="hidden absolute bottom-full right-0 mb-2 w-40 hud-glass rounded-xl p-1.5 flex flex-col gap-1 z-[700]">
+            <button data-icon="arrow" class="icon-choice-btn flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white bg-slate-700 transition">
+              <span class="w-4 h-4 flex items-center justify-center text-orange-400">▲</span> Flèche GPS
+            </button>
+            <button data-icon="moto" class="icon-choice-btn flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-slate-300 hover:bg-slate-800 transition">
+              <span class="w-4 h-4 flex items-center justify-center">🏍</span> Moto
+            </button>
+            <button data-icon="car" class="icon-choice-btn flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-slate-300 hover:bg-slate-800 transition">
+              <span class="w-4 h-4 flex items-center justify-center">🚗</span> Voiture
+            </button>
+            <button data-icon="drone" class="icon-choice-btn flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-slate-300 hover:bg-slate-800 transition">
+              <span class="w-4 h-4 flex items-center justify-center">✦</span> Drone
+            </button>
+            <button data-icon="dot" class="icon-choice-btn flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-slate-300 hover:bg-slate-800 transition">
+              <span class="w-4 h-4 flex items-center justify-center text-orange-400">●</span> Point lumineux
+            </button>
+          </div>
+        </div>
+
+        <button id="btn-change-gpx" class="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-orange-300 border border-orange-500/40 text-[10px] font-bold transition">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
+          Importer GPX
+        </button>
+
+        <div class="flex items-center bg-slate-900/90 rounded-xl p-0.5 border border-slate-700/70">
+          <button id="btn-view-map" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white transition">Carte</button>
+          <button id="btn-view-split" class="px-2 py-1 rounded-lg text-[10px] font-semibold text-orange-300 hover:text-white transition">Live Split</button>
+          <button id="btn-open-tulipe" class="px-2 py-1 rounded-lg text-[10px] font-semibold text-slate-300 hover:text-white transition">Roadbook A4</button>
+          <button id="btn-open-weather" class="px-2 py-1 rounded-lg text-[10px] font-semibold text-sky-300 hover:text-white transition">Météo</button>
+        </div>
+
+        <button id="btn-record-video" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-red-600/90 hover:bg-red-500 text-white text-[10px] font-bold transition active:scale-95 shadow-md" title="Enregistrer l'écran en vidéo MP4 / WebM">
+          <span class="inline-block w-2 h-2 rounded-full bg-white"></span>
+          <span>Enregistrer Vidéo (MP4/WebM)</span>
+        </button>
+
+        <button id="btn-obs" class="p-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition" title="Masquer HUD (touche H)">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+            <line x1="1" y1="1" x2="23" y2="23" />
+          </svg>
+        </button>
+
+        <button id="btn-fullscreen" class="p-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 transition" title="Plein écran">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Sélecteur des 4 fonds de carte sans clé API -->
+    <div class="grid grid-cols-4 gap-1 bg-slate-900/80 rounded-xl p-0.5 border border-slate-700/60 w-full">
+      <button data-map="dark" class="map-btn text-[10px] sm:text-[11px] font-bold py-1.5 rounded-lg bg-slate-700 text-white transition">Sombre</button>
+      <button data-map="osm" class="map-btn text-[10px] sm:text-[11px] font-semibold py-1.5 rounded-lg text-slate-400 hover:text-white transition">Standard</button>
+      <button data-map="sat" class="map-btn text-[10px] sm:text-[11px] font-semibold py-1.5 rounded-lg text-slate-400 hover:text-white transition">Satellite</button>
+      <button data-map="topo" class="map-btn text-[10px] sm:text-[11px] font-semibold py-1.5 rounded-lg text-slate-400 hover:text-white transition">Topo</button>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- VUE ROADBOOK TULIPE (RALLYE-RAID / FIM) — A4 IMPRIMABLE               -->
+  <!-- ===================================================================== -->
+  <section id="tulipe-overlay" class="hidden fixed inset-0 z-[850] overflow-y-auto p-2 sm:p-5">
+    <div class="no-print max-w-4xl mx-auto mb-3 bg-slate-900 text-white rounded-2xl p-2.5 sm:px-4 flex flex-wrap items-center justify-between gap-2.5 shadow-xl border border-slate-700">
+      <div class="flex items-center gap-2">
+        <button id="btn-close-tulipe" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs transition">
+          ← Retour Carte
+        </button>
+        <span class="hidden sm:inline text-xs font-bold text-slate-200">Roadbook Tulipe (FIM / Rallye-Raid)</span>
+      </div>
+
+      <div class="flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-700">
+        <label for="tulipe-angle-slider" class="text-[11px] font-semibold text-slate-300">
+          Seuil virage : <strong id="tulipe-angle-val" class="text-orange-400 font-mono-hud">45°</strong>
+        </label>
+        <input id="tulipe-angle-slider" type="range" min="30" max="90" step="5" value="45" class="w-24 sm:w-32 accent-orange-500 cursor-pointer" />
+        <span id="tulipe-case-count" class="text-[10px] font-mono-hud text-slate-400">0 cases</span>
+      </div>
+
+      <button id="btn-print-tulipe" class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-200 text-slate-950 font-bold text-xs transition">
+        Imprimer / PDF
+      </button>
+    </div>
+
+    <div id="tulipe-pages-container" class="max-w-4xl mx-auto flex flex-col gap-6 pb-10"></div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- FENÊTRE MODALE : ONGLET MÉTÉO DU JOUR DE LA VIDÉO (Open-Meteo)        -->
+  <!-- ===================================================================== -->
+  <div
+    id="weather-modal"
+    class="hidden fixed inset-0 z-[910] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md"
+    role="dialog"
+    aria-modal="true"
+  >
+    <div class="hud-glass rounded-3xl p-5 sm:p-6 max-w-md w-full border border-sky-500/40 shadow-2xl">
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex items-center gap-2.5">
+          <div class="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-500/40 flex items-center justify-center text-xl">
+            <span id="weather-modal-emoji">⛅</span>
+          </div>
+          <div>
+            <h3 class="text-sm sm:text-base font-extrabold text-white">Météo du jour de la vidéo</h3>
+            <p id="weather-modal-coords" class="text-[10px] font-mono-hud text-slate-400">Position du départ GPX</p>
+          </div>
+        </div>
+        <button id="btn-close-weather" type="button" class="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Sélecteur de date -->
+      <div class="mt-4 flex items-center gap-2">
+        <input
+          id="weather-date-input"
+          type="date"
+          class="flex-1 rounded-xl bg-slate-900 border border-slate-700 text-white font-mono-hud text-xs px-3 py-2 focus:outline-none focus:border-sky-500"
+        />
+        <button
+          id="btn-fetch-weather"
+          type="button"
+          class="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-950 bg-sky-400 hover:bg-sky-300 transition active:scale-95"
+        >
+          Charger
+        </button>
+      </div>
+
+      <!-- Carte de résultats -->
+      <div id="weather-result-card" class="mt-4 bg-slate-900/80 border border-slate-700/80 rounded-2xl p-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <div id="weather-desc-text" class="text-sm font-extrabold text-white">—</div>
+            <div id="weather-date-label" class="text-[11px] font-mono-hud text-slate-400 mt-0.5">Sélectionnez une date</div>
+          </div>
+          <div class="text-right font-mono-hud">
+            <div class="text-2xl font-black text-sky-300"><span id="weather-temp-max">--</span>°</div>
+            <div class="text-[10px] text-slate-400">min <span id="weather-temp-min">--</span>°C</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-slate-700/60 text-center font-mono-hud text-[11px]">
+          <div class="bg-slate-950/60 rounded-xl p-2">
+            <div class="text-[9px] text-slate-400 uppercase">Vent max</div>
+            <div class="font-bold text-white mt-0.5"><span id="weather-wind-max">--</span> km/h</div>
+          </div>
+          <div class="bg-slate-950/60 rounded-xl p-2">
+            <div class="text-[9px] text-slate-400 uppercase">Pluie</div>
+            <div class="font-bold text-cyan-300 mt-0.5"><span id="weather-precip">--</span> mm</div>
+          </div>
+          <div class="bg-slate-950/60 rounded-xl p-2">
+            <div class="text-[9px] text-slate-400 uppercase">Soleil</div>
+            <div class="font-bold text-amber-300 mt-0.5"><span id="weather-sun">--</span> h</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="weather-status" class="hidden mt-3 text-[11px] text-center text-slate-400"></div>
+
+      <div class="flex items-center justify-between mt-4">
+        <label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+          <input id="chk-show-weather-hud" type="checkbox" checked class="accent-sky-400 rounded" />
+          Afficher le badge météo sur la vidéo
+        </label>
+        <button id="btn-ok-weather" type="button" class="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition">
+          Fermer
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- FENÊTRE MODALE : IMPORTATEUR GPX UNIVERSEL (Triple méthode)           -->
+  <!-- ===================================================================== -->
+  <div
+    id="import-modal"
+    class="hidden fixed inset-0 z-[900] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md"
+    role="dialog"
+    aria-modal="true"
+  >
+    <div id="drop-zone" class="hud-glass rounded-3xl p-5 sm:p-6 max-w-lg w-full border-2 border-dashed border-slate-600/80 shadow-2xl transition-all">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <h3 class="text-sm sm:text-base font-extrabold text-white">Importer un fichier GPX / XML</h3>
+          <p class="text-[11px] text-slate-400 mt-0.5">Fichier local, collage direct ou glisser-déposer</p>
+        </div>
+        <button id="btn-close-import" type="button" class="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Méthode 1 : Sélecteur fichier natif en overlay -->
+      <div class="mt-4">
+        <label
+          for="gpxFileInput"
+          class="relative flex flex-col items-center justify-center gap-1.5 w-full py-4 px-4 rounded-2xl bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/40 cursor-pointer transition"
+        >
+          <span class="text-xs font-extrabold text-orange-300">1. Choisir un fichier .gpx / .xml</span>
+          <span id="selected-file-name" class="text-[10px] text-slate-400">Cliquez ou glissez un fichier ici</span>
+          <input id="gpxFileInput" type="file" accept="*/*" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" />
+        </label>
+      </div>
+
+      <!-- Méthode 2 : Collage direct de texte GPX / XML -->
+      <div class="mt-4">
+        <label for="gpxTextarea" class="block text-[11px] font-bold text-slate-200 mb-1.5">2. Ou coller le code GPX / XML :</label>
+        <textarea
+          id="gpxTextarea"
+          rows="4"
+          placeholder='<?xml version="1.0"?><gpx>...<trkpt lat="50.72" lon="3.20"><ele>23</ele></trkpt>...</gpx>'
+          class="w-full rounded-xl bg-slate-950 border border-slate-700 text-slate-200 font-mono-hud text-[11px] p-2.5 focus:outline-none focus:border-orange-500 resize-y"
+        ></textarea>
+        <div class="flex flex-wrap items-center justify-between gap-2 mt-2.5">
+          <button id="btn-load-demo" type="button" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 text-[11px] font-bold transition">
+            Démo Herseaux 15 KM
+          </button>
+          <div class="flex items-center gap-1.5">
+            <button id="btn-clear-paste" type="button" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold transition">
+              Effacer
+            </button>
+            <button id="btn-parse-paste" type="button" class="px-3.5 py-1.5 rounded-xl text-slate-950 text-[11px] font-bold transition hover:brightness-110" style="background-color: var(--accent);">
+              Charger ce texte GPX
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div id="import-status" class="hidden mt-3 px-3 py-2 rounded-xl text-[11px] font-semibold"></div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. VÉHICULES & TRACE DÉMO GPX
+    // =========================================================================
+    const VEHICLES = {
+      harley: {
+        brand: "Harley-Davidson",
+        model: "Street Glide Special",
+        color: "#ff6b00",
+        svg: `
+          <svg viewBox="0 0 100 84" class="w-9 h-8">
+            <path d="M12 18 L50 6 L88 18 L78 52 L50 76 L22 52 Z" fill="#111827" stroke="#ff6b00" stroke-width="5" stroke-linejoin="round"/>
+            <rect x="6" y="30" width="88" height="20" rx="3" fill="#ff6b00" stroke="#111827" stroke-width="3"/>
+            <text x="50" y="44" text-anchor="middle" font-size="11" font-weight="900" fill="#111827" font-family="Inter, sans-serif">H-D</text>
+          </svg>
+        `
+      },
+      honda: {
+        brand: "Honda",
+        model: "Shadow VT 125",
+        color: "#ef4444",
+        svg: `
+          <svg viewBox="0 0 100 80" class="w-9 h-8">
+            <path d="M10 18 L90 12 L78 28 L22 30 Z" fill="#ef4444"/>
+            <path d="M18 35 L74 33 L64 46 L28 48 Z" fill="#e2e8f0"/>
+            <text x="50" y="74" text-anchor="middle" font-size="11" font-weight="800" fill="#f1f5f9" letter-spacing="2" font-family="Inter, sans-serif">HONDA</text>
+          </svg>
+        `
+      },
+      mercedes: {
+        brand: "Mercedes-Benz",
+        model: "Classe E W213",
+        color: "#38bdf8",
+        svg: `
+          <svg viewBox="0 0 100 100" class="w-9 h-8">
+            <circle cx="50" cy="50" r="42" fill="#0f172a" stroke="#e2e8f0" stroke-width="5"/>
+            <path d="M50 10 L56 46 L86 72 L50 56 L14 72 L44 46 Z" fill="#e2e8f0"/>
+          </svg>
+        `
+      }
+    };
+
+    const DEMO_GPX_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Cirkwi">
+  <metadata><name>Balade Herseaux 15 KM</name></metadata>
+  <trk><trkseg>
+    <trkpt lat="50.72031" lon="3.20773"><ele>23.21</ele></trkpt>
+    <trkpt lat="50.71985" lon="3.20889"><ele>23.25</ele></trkpt>
+    <trkpt lat="50.71941" lon="3.21029"><ele>23.69</ele></trkpt>
+    <trkpt lat="50.72060" lon="3.21147"><ele>26.13</ele></trkpt>
+    <trkpt lat="50.72146" lon="3.22203"><ele>32.20</ele></trkpt>
+    <trkpt lat="50.72408" lon="3.22594"><ele>35.48</ele></trkpt>
+    <trkpt lat="50.72852" lon="3.22276"><ele>36.19</ele></trkpt>
+    <trkpt lat="50.73427" lon="3.23772"><ele>52.50</ele></trkpt>
+    <trkpt lat="50.73318" lon="3.24760"><ele>49.94</ele></trkpt>
+    <trkpt lat="50.72393" lon="3.25640"><ele>25.80</ele></trkpt>
+    <trkpt lat="50.71629" lon="3.21508"><ele>22.97</ele></trkpt>
+    <trkpt lat="50.72023" lon="3.20798"><ele>23.22</ele></trkpt>
+  </trkseg></trk>
+</gpx>`;
+
+    // =========================================================================
+    // 2. CARTE LEAFLET & 4 FONDS ESRI ARCGIS REST (ZÉRO CLÉ API / ZÉRO 403)
+    // =========================================================================
+    const map = L.map("map", { zoomControl: false, attributionControl: true, maxZoom: 21 }).setView([50.7203, 3.2077], 14);
+
+    const darkBaseLayer = L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+      { attribution: "Tiles &copy; Esri — Dark Gray Canvas", maxNativeZoom: 16, maxZoom: 21 }
+    );
+    const darkRefLayer = L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+      { maxNativeZoom: 16, maxZoom: 21, opacity: 0.9 }
+    );
+
+    const tileLayers = {
+      dark: L.layerGroup([darkBaseLayer, darkRefLayer]),
+      osm: L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+        { attribution: "Tiles &copy; Esri — World Street Map", maxNativeZoom: 19, maxZoom: 21 }
+      ),
+      sat: L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        { attribution: "Tiles &copy; Esri — World Imagery", maxNativeZoom: 19, maxZoom: 21 }
+      ),
+      topo: L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+        { attribution: "Tiles &copy; Esri — World Topo Map", maxNativeZoom: 19, maxZoom: 21 }
+      )
+    };
+
+    let tileErrs = 0;
+    const tileFallbackPill = document.getElementById("tile-fallback-pill");
+    [darkBaseLayer, darkRefLayer, tileLayers.osm, tileLayers.sat, tileLayers.topo].forEach((l) => {
+      l.on("tileerror", () => {
+        if (++tileErrs >= 4 && tileFallbackPill) tileFallbackPill.classList.remove("hidden");
+      });
+      l.on("tileload", () => {
+        tileErrs = 0;
+        if (tileFallbackPill) tileFallbackPill.classList.add("hidden");
+      });
+    });
+
+    let currentTile = tileLayers.dark.addTo(map);
+    let baseHalo = null, baseLine = null, activeHalo = null, activeLine = null, riderMarker = null;
+    const endpointLayer = L.layerGroup().addTo(map);
+
+    // Icônes de traçage SVG orientées selon le cap
+    const RIDER_ICONS = {
+      arrow: {
+        rotate: true,
+        svg: `<svg viewBox="0 0 24 24" class="w-4 h-4 text-white"><path d="M12 2L19 21L12 17L5 21L12 2Z" fill="currentColor"/></svg>`
+      },
+      moto: {
+        rotate: true,
+        svg: `<svg viewBox="0 0 24 24" class="w-4 h-4 text-white" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="2" width="4" height="20" rx="2" fill="currentColor"/><path d="M6 7h12"/><path d="M8 14h8"/></svg>`
+      },
+      car: {
+        rotate: true,
+        svg: `<svg viewBox="0 0 24 24" class="w-4 h-4 text-white"><rect x="7" y="2" width="10" height="20" rx="4" fill="currentColor"/><rect x="8.5" y="6" width="7" height="4" rx="1" fill="#0f172a"/><rect x="8.5" y="14" width="7" height="3" rx="1" fill="#0f172a"/></svg>`
+      },
+      drone: {
+        rotate: true,
+        svg: `<svg viewBox="0 0 24 24" class="w-4 h-4 text-white" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="5" x2="19" y2="19"/><line x1="19" y1="5" x2="5" y2="19"/><circle cx="5" cy="5" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>`
+      },
+      dot: {
+        rotate: false,
+        svg: `<svg viewBox="0 0 24 24" class="w-4 h-4"><circle cx="12" cy="12" r="6" fill="#ff6b00"/><circle cx="12" cy="12" r="3" fill="#ffffff"/></svg>`
+      }
+    };
+    let currentIconKey = "arrow";
+
+    function buildRiderDivIcon() {
+      const cfg = RIDER_ICONS[currentIconKey] || RIDER_ICONS.arrow;
+      return L.divIcon({
+        className: "", iconSize: [30, 30], iconAnchor: [15, 15],
+        html: `<div class="rider-dot"><div id="rider-arrow" class="flex items-center justify-center transition-transform duration-75">${cfg.svg}</div></div>`
+      });
+    }
+
+    // =========================================================================
+    // 3. PARSEUR GPX ULTRA-TOLÉRANT (DOMParser + Fallback Regex)
+    // =========================================================================
+    function sanitizeXml(raw) {
+      if (typeof raw !== "string") return "";
+      let clean = raw.replace(/^\uFEFF/, "").trim();
+      const xmlIdx = clean.indexOf("<?xml");
+      const gpxIdx = clean.indexOf("<gpx");
+      if (xmlIdx > 0) clean = clean.slice(xmlIdx);
+      else if (xmlIdx === -1 && gpxIdx > 0) clean = clean.slice(gpxIdx);
+      return clean;
+    }
+
+    function extractPointsFromRegex(text) {
+      const points = [];
+      const tagRegex = /<(?:trkpt|rtept|wpt)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:trkpt|rtept|wpt)>)/gi;
+      let m;
+      while ((m = tagRegex.exec(text)) !== null) {
+        const attrs = m[1] || "", body = m[2] || "";
+        const latM = attrs.match(/\blat\s*=\s*["']\s*([-+]?\d+(?:\.\d+)?)\s*["']/i);
+        const lonM = attrs.match(/\blon\s*=\s*["']\s*([-+]?\d+(?:\.\d+)?)\s*["']/i);
+        if (!latM || !lonM) continue;
+        const lat = parseFloat(latM[1]), lon = parseFloat(lonM[1]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        const eleM = body.match(/<ele[^>]*>\s*([-+]?\d+(?:\.\d+)?)\s*<\/ele>/i);
+        const timeM = body.match(/<time[^>]*>\s*([^<]+?)\s*<\/time>/i);
+        const ele = eleM ? parseFloat(eleM[1]) : null;
+        const timeMs = timeM ? Date.parse(timeM[1]) : null;
+        points.push({
+          lat, lon,
+          ele: ele !== null && Number.isFinite(ele) ? ele : null,
+          timeMs: timeMs !== null && Number.isFinite(timeMs) ? timeMs : null,
+          speedKmh: null
+        });
+      }
+      return points;
+    }
+
+    function parseGpxRobust(rawText, fallbackName = "Parcours GPX") {
+      const text = sanitizeXml(rawText);
+      if (!text) throw new Error("Le fichier ou le texte GPX est vide.");
+
+      let name = fallbackName.replace(/\.(gpx|xml)$/i, "");
+      let points = [];
+      let method = "XML";
+
+      try {
+        const doc = new DOMParser().parseFromString(text, "text/xml");
+        if (doc.querySelector("parsererror")) throw new Error("XML malformé");
+        const getEls = (tag) => {
+          const ns = Array.from(doc.getElementsByTagNameNS("*", tag));
+          return ns.length ? ns : Array.from(doc.getElementsByTagName(tag));
+        };
+        const nameNodes = getEls("name");
+        if (nameNodes.length && nameNodes[0].textContent.trim()) name = nameNodes[0].textContent.trim();
+
+        let nodes = getEls("trkpt");
+        if (nodes.length < 2) nodes = getEls("rtept");
+        if (nodes.length < 2) nodes = getEls("wpt");
+
+        points = nodes.map((n) => {
+          const lat = parseFloat(n.getAttribute("lat"));
+          const lon = parseFloat(n.getAttribute("lon"));
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+          const eleEl = n.getElementsByTagNameNS("*", "ele")[0] || n.getElementsByTagName("ele")[0];
+          const timeEl = n.getElementsByTagNameNS("*", "time")[0] || n.getElementsByTagName("time")[0];
+          const ele = eleEl ? parseFloat(eleEl.textContent) : null;
+          const timeMs = timeEl ? Date.parse(timeEl.textContent.trim()) : null;
+          return {
+            lat, lon,
+            ele: ele !== null && Number.isFinite(ele) ? ele : null,
+            timeMs: timeMs !== null && Number.isFinite(timeMs) ? timeMs : null,
+            speedKmh: null
+          };
+        }).filter(Boolean);
+      } catch {
+        method = "REGEX";
+        const nm = text.match(/<name[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/name>/i);
+        if (nm && nm[1].trim()) name = nm[1].trim();
+        points = extractPointsFromRegex(text);
+      }
+
+      if (points.length < 2) {
+        const reg = extractPointsFromRegex(text);
+        if (reg.length >= 2) { points = reg; method = "REGEX"; }
+      }
+      if (points.length < 2) throw new Error("Impossible d'extraire au moins 2 points GPS valides (trkpt / rtept / wpt).");
+      return buildRouteStats(name, points, method);
+    }
+
+    function haversineKm(lat1, lon1, lat2, lon2) {
+      const R = 6371, rad = (d) => (d * Math.PI) / 180;
+      const dLat = rad(lat2 - lat1), dLon = rad(lon2 - lon1);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function computeBearing(lat1, lon1, lat2, lon2) {
+      const rad = (d) => (d * Math.PI) / 180, deg = (r) => (r * 180) / Math.PI;
+      const y = Math.sin(rad(lon2 - lon1)) * Math.cos(rad(lat2));
+      const x = Math.cos(rad(lat1)) * Math.sin(rad(lat2)) - Math.sin(rad(lat1)) * Math.cos(rad(lat2)) * Math.cos(rad(lon2 - lon1));
+      return (deg(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    function buildRouteStats(name, points, method) {
+      const hasEle = points.some((p) => p.ele !== null);
+      const hasTime = points.some((p) => p.timeMs !== null);
+      const cumDist = [0], cumGain = [0], cumLoss = [0];
+      let eleMin = Infinity, eleMax = -Infinity;
+      if (points[0].ele !== null) { eleMin = points[0].ele; eleMax = points[0].ele; }
+
+      for (let i = 1; i < points.length; i++) {
+        const p0 = points[i - 1], p1 = points[i];
+        const dKm = haversineKm(p0.lat, p0.lon, p1.lat, p1.lon);
+        cumDist.push(cumDist[i - 1] + dKm);
+        let dG = 0, dL = 0;
+        if (p1.ele !== null) {
+          if (p1.ele < eleMin) eleMin = p1.ele;
+          if (p1.ele > eleMax) eleMax = p1.ele;
+          if (p0.ele !== null) {
+            const diff = p1.ele - p0.ele;
+            if (diff > 0) dG = diff; else dL = Math.abs(diff);
+          }
+        }
+        cumGain.push(cumGain[i - 1] + dG);
+        cumLoss.push(cumLoss[i - 1] + dL);
+        if (p0.timeMs !== null && p1.timeMs !== null && p1.timeMs > p0.timeMs) {
+          const sp = dKm / ((p1.timeMs - p0.timeMs) / 3600000);
+          if (sp < 400) p1.speedKmh = sp;
+        }
+      }
+
+      const totalDist = cumDist[cumDist.length - 1];
+      const durationSec = hasTime && points[0].timeMs && points[points.length - 1].timeMs
+        ? (points[points.length - 1].timeMs - points[0].timeMs) / 1000 : null;
+
+      return { name, points, method, hasEle, hasTime, cumDist, cumGain, cumLoss, totalDist,
+        eleMin: hasEle && Number.isFinite(eleMin) ? eleMin : null,
+        eleMax: hasEle && Number.isFinite(eleMax) ? eleMax : null,
+        durationSec };
+    }
+
+    function formatDuration(sec) {
+      if (!sec || sec <= 0) return "Non horodaté";
+      const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+      return h > 0 ? `${h}h${String(m).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+
+    // =========================================================================
+    // 4. RENDU CARTE & ANIMATION
+    // =========================================================================
+    let routeData = null, isPlaying = false, is3DMode = false, followCamera = false, speedMultiplier = 1, progress = 0, lastTimestamp = null, rafId = null;
+    let tulipeThresholdDeg = 45, tulipeNotesStore = {}, currentTulipeCases = [], lastActiveLiveIdx = -1;
+
+    function fitRouteSmart() {
+      if (!routeData?.bounds) return;
+      const topPad = (document.getElementById("hud-top-card")?.getBoundingClientRect().height || 60) + 24;
+      const botPad = (document.getElementById("bottom-dock")?.getBoundingClientRect().height || 80) + 24;
+      map.fitBounds(routeData.bounds, { paddingTopLeft: [20, topPad], paddingBottomRight: [20, botPad], animate: true });
+    }
+
+    function loadRoute(data) {
+      setPlaying(false);
+      routeData = data;
+      progress = 0;
+      [baseHalo, baseLine, activeHalo, activeLine, riderMarker].forEach((l) => l && map.removeLayer(l));
+      endpointLayer.clearLayers();
+
+      const latLngs = data.points.map((p) => [p.lat, p.lon]);
+      baseHalo = L.polyline(latLngs, { color: "#000", weight: 7, opacity: 0.58, lineCap: "round", lineJoin: "round" }).addTo(map);
+      baseLine = L.polyline(latLngs, { color: "#cbd5e1", weight: 3, opacity: 0.9, lineCap: "round", lineJoin: "round" }).addTo(map);
+      activeHalo = L.polyline([latLngs[0]], { color: "#000", weight: 9, opacity: 0.72, lineCap: "round", lineJoin: "round" }).addTo(map);
+      activeLine = L.polyline([latLngs[0]], { color: "#ff6b00", weight: 4.5, opacity: 1, lineCap: "round", lineJoin: "round" }).addTo(map);
+
+      L.circleMarker(latLngs[0], { radius: 6, fillColor: "#22c55e", color: "#000", weight: 2, fillOpacity: 1 }).addTo(endpointLayer);
+      L.circleMarker(latLngs[latLngs.length - 1], { radius: 6, fillColor: "#ef4444", color: "#000", weight: 2, fillOpacity: 1 }).addTo(endpointLayer);
+
+      riderMarker = L.marker(latLngs[0], {
+        zIndexOffset: 1000,
+        icon: buildRiderDivIcon()
+      }).addTo(map);
+
+      data.bounds = baseLine.getBounds();
+
+      document.getElementById("track-title").textContent = data.name;
+      document.getElementById("hud-total-dist").textContent = data.totalDist.toFixed(2);
+      document.getElementById("stat-ele-min").textContent = data.hasEle ? `${data.eleMin.toFixed(1)} m` : "-";
+      document.getElementById("stat-ele-max").textContent = data.hasEle ? `${data.eleMax.toFixed(1)} m` : "-";
+      document.getElementById("stat-ele-loss").textContent = data.hasEle ? `-${Math.round(data.cumLoss[data.cumLoss.length - 1])} m` : "-";
+      document.getElementById("stat-duration").textContent = data.hasTime ? formatDuration(data.durationSec) : "Non horodaté";
+      document.getElementById("stat-points").textContent = String(data.points.length);
+      document.getElementById("parser-badge").textContent = data.method;
+
+      currentTulipeCases = detectTulipeCases(data, tulipeThresholdDeg);
+      lastActiveLiveIdx = -1;
+      renderLiveTulipePanel();
+      renderAtProgress(0);
+      setTimeout(fitRouteSmart, 80);
+
+      // Met à jour la date météo par défaut à partir du GPX si horodaté
+      const wDateInput = document.getElementById("weather-date-input");
+      if (wDateInput) {
+        const gpxTimeMs = data.points.find((p) => p.timeMs)?.timeMs;
+        const isoDate = gpxTimeMs
+          ? new Date(gpxTimeMs).toISOString().slice(0, 10)
+          : new Date().toISOString().slice(0, 10);
+        wDateInput.value = isoDate;
+        const coordsEl = document.getElementById("weather-modal-coords");
+        if (coordsEl) coordsEl.textContent = `${data.points[0].lat.toFixed(4)}° N, ${data.points[0].lon.toFixed(4)}° E`;
+      }
+    }
+
+    // =========================================================================
+    // 5. ANIMATION, RENDER & FENÊTRE MODALE D'IMPORTATION GPX
+    // =========================================================================
+    const importModal = document.getElementById("import-modal");
+    const statusBox = document.getElementById("import-status");
+    const fileInput = document.getElementById("gpxFileInput");
+
+    function openImportModal() {
+      if (importModal) importModal.classList.remove("hidden");
+    }
+
+    function closeImportModal() {
+      if (importModal) importModal.classList.add("hidden");
+    }
+
+    function showStatus(msg, isError = false) {
+      if (!statusBox) return;
+      statusBox.textContent = msg;
+      statusBox.className = isError
+        ? "mt-3 px-3 py-2 rounded-xl text-[11px] font-semibold bg-red-500/15 border border-red-500/40 text-red-200"
+        : "mt-3 px-3 py-2 rounded-xl text-[11px] font-semibold bg-emerald-500/15 border border-emerald-500/40 text-emerald-200";
+      statusBox.classList.remove("hidden");
+    }
+
+    function processGpxText(rawText, name = "Parcours GPX", closeOnSuccess = false) {
+      try {
+        const data = parseGpxRobust(rawText, name);
+        loadRoute(data);
+        showStatus(`Trace chargée : ${data.name} (${data.points.length} pts)`, false);
+        if (closeOnSuccess) closeImportModal();
+      } catch (err) {
+        showStatus(err.message || "Erreur lors de l'analyse du GPX.", true);
+      }
+    }
+
+    function renderAtProgress(p) {
+      if (!routeData || !routeData.points.length || !riderMarker || !activeLine || !activeHalo) return;
+      const pts = routeData.points;
+      const maxIdx = pts.length - 1;
+      const clamped = Math.max(0, Math.min(maxIdx, p));
+      const i0 = Math.floor(clamped);
+      const i1 = Math.min(maxIdx, i0 + 1);
+      const t = clamped - i0;
+
+      const lat = pts[i0].lat + (pts[i1].lat - pts[i0].lat) * t;
+      const lon = pts[i0].lon + (pts[i1].lon - pts[i0].lon) * t;
+      const dist = routeData.cumDist[i0] + (routeData.cumDist[i1] - routeData.cumDist[i0]) * t;
+      const gain = routeData.cumGain[i0] + (routeData.cumGain[i1] - routeData.cumGain[i0]) * t;
+      const pct = routeData.totalDist > 0 ? (dist / routeData.totalDist) * 100 : 0;
+
+      riderMarker.setLatLng([lat, lon]);
+      const arrow = document.getElementById("rider-arrow");
+      const cfg = RIDER_ICONS[currentIconKey] || RIDER_ICONS.arrow;
+      if (arrow && cfg.rotate && i1 > i0) {
+        const bearing = computeBearing(pts[i0].lat, pts[i0].lon, pts[i1].lat, pts[i1].lon);
+        arrow.style.transform = `rotate(${bearing.toFixed(1)}deg)`;
+      } else if (arrow) {
+        arrow.style.transform = "rotate(0deg)";
+      }
+
+      const drawn = pts.slice(0, i0 + 1).map((pt) => [pt.lat, pt.lon]);
+      drawn.push([lat, lon]);
+      activeHalo.setLatLngs(drawn);
+      activeLine.setLatLngs(drawn);
+
+      if (followCamera) map.panTo([lat, lon], { animate: false });
+
+      document.getElementById("hud-dist").textContent = dist.toFixed(2);
+      document.getElementById("hud-gain").textContent = Math.round(gain);
+      document.getElementById("pct-badge").textContent = `${Math.round(pct)}%`;
+
+      if (routeData.hasEle && pts[i0].ele !== null && pts[i1].ele !== null) {
+        document.getElementById("hud-ele").textContent = (pts[i0].ele + (pts[i1].ele - pts[i0].ele) * t).toFixed(1);
+      } else {
+        document.getElementById("hud-ele").textContent = "-";
+      }
+
+      if (routeData.hasTime && pts[i0].speedKmh !== null) {
+        const sp0 = pts[i0].speedKmh;
+        const sp1 = pts[i1].speedKmh ?? sp0;
+        document.getElementById("hud-speed").textContent = (sp0 + (sp1 - sp0) * t).toFixed(1);
+      } else {
+        document.getElementById("hud-speed").textContent = "-";
+      }
+
+      document.getElementById("progress-fill").style.width = `${pct}%`;
+      document.getElementById("progress-thumb").style.left = `${pct}%`;
+
+      if (document.body.classList.contains("view-split")) {
+        syncLiveTulipeHighlight(dist);
+      }
+    }
+
+    function animate(timestamp) {
+      if (!isPlaying || !routeData) return;
+      if (lastTimestamp === null) lastTimestamp = timestamp;
+      const dt = (timestamp - lastTimestamp) / 1000;
+      lastTimestamp = timestamp;
+
+      const basePtsPerSec = Math.max(0.8, (routeData.points.length - 1) / 36);
+      progress += dt * basePtsPerSec * speedMultiplier;
+
+      if (progress >= routeData.points.length - 1) {
+        progress = routeData.points.length - 1;
+        renderAtProgress(progress);
+        setPlaying(false);
+        return;
+      }
+
+      renderAtProgress(progress);
+      rafId = requestAnimationFrame(animate);
+    }
+
+    function setPlaying(state) {
+      if (!routeData && state) return;
+      isPlaying = state;
+      const iconPlay = document.getElementById("icon-play");
+      const iconPause = document.getElementById("icon-pause");
+      const label = document.getElementById("btn-play-label");
+      if (iconPlay) iconPlay.classList.toggle("hidden", isPlaying);
+      if (iconPause) iconPause.classList.toggle("hidden", !isPlaying);
+      if (label) label.textContent = isPlaying ? "Pause" : "Lecture";
+
+      if (isPlaying) {
+        if (progress >= routeData.points.length - 1) progress = 0;
+        lastTimestamp = null;
+        if (followCamera) map.setZoom(Math.max(map.getZoom(), is3DMode ? 17 : 14), { animate: true });
+        rafId = requestAnimationFrame(animate);
+      } else if (rafId) {
+        cancelAnimationFrame(rafId);
+      }
+    }
+
+    function handleFile(file) {
+      if (!file) return;
+      document.getElementById("selected-file-name").textContent = `Fichier : ${file.name}`;
+      const reader = new FileReader();
+      reader.onload = (e) => processGpxText(e.target.result, file.name, true);
+      reader.onerror = () => showStatus("Impossible de lire ce fichier sur cet appareil. Utilisez la Méthode 2 (coller le code GPX).", true);
+      reader.readAsText(file, "UTF-8");
+    }
+
+    document.getElementById("btn-import-top").addEventListener("click", openImportModal);
+    document.getElementById("btn-change-gpx").addEventListener("click", openImportModal);
+    document.getElementById("btn-close-import").addEventListener("click", closeImportModal);
+    fileInput.addEventListener("change", (e) => {
+      if (e.target.files?.[0]) handleFile(e.target.files[0]);
+      fileInput.value = "";
+    });
+    document.getElementById("btn-clear-paste").addEventListener("click", () => {
+      document.getElementById("gpxTextarea").value = "";
+      statusBox.classList.add("hidden");
+    });
+    document.getElementById("btn-parse-paste").addEventListener("click", () => {
+      processGpxText(document.getElementById("gpxTextarea").value, "Parcours collé", true);
+    });
+    document.getElementById("btn-load-demo").addEventListener("click", () => {
+      processGpxText(DEMO_GPX_XML, "Balade Herseaux 15 KM", true);
+    });
+
+    // Drag & Drop global sur toute la fenêtre
+    const dropZone = document.getElementById("drop-zone");
+    ["dragenter", "dragover"].forEach((ev) => {
+      window.addEventListener(ev, (e) => {
+        if (!e.dataTransfer?.types?.includes("Files")) return;
+        e.preventDefault();
+        openImportModal();
+        dropZone.classList.add("drop-active");
+      });
+    });
+    ["dragleave", "drop"].forEach((ev) => {
+      window.addEventListener(ev, () => dropZone.classList.remove("drop-active"));
+    });
+    window.addEventListener("drop", (e) => {
+      const f = e.dataTransfer?.files?.[0];
+      if (!f) return;
+      e.preventDefault();
+      handleFile(f);
+    });
+
+    // =========================================================================
+    // 6. ROADBOOK TULIPE (LIVE SPLIT + A4 IMPRIMABLE)
+    // =========================================================================
+    const fmtFr = (n, d = 2) => Number(n || 0).toFixed(d).replace(".", ",");
+    function toDMS(deg, isLat) {
+      const a = Math.abs(deg), d = Math.floor(a), mf = (a - d) * 60, m = Math.floor(mf), s = Math.round((mf - m) * 60);
+      return `${String(d).padStart(2, "0")}°${String(m).padStart(2, "0")}'${String(s).padStart(2, "0")}"${isLat ? (deg >= 0 ? "N" : "S") : (deg >= 0 ? "E" : "W")}`;
+    }
+    function normalizeAngleDelta(a1, a2) {
+      let d = a2 - a1;
+      while (d > 180) d -= 360;
+      while (d < -180) d += 360;
+      return d;
+    }
+
+    function detectTulipeCases(data, minAngleDeg) {
+      const pts = data.points;
+      if (!pts || pts.length < 2) return [];
+      const cases = [{ type: "start", index: 0, distKm: 0, lat: pts[0].lat, lon: pts[0].lon, ele: pts[0].ele, turnDeg: 0, label: "DÉPART" }];
+      let lastDist = 0;
+      const step = Math.max(1, Math.min(4, Math.floor(pts.length / 80)));
+
+      for (let i = step; i < pts.length - step; i++) {
+        const dKm = data.cumDist[i];
+        if (dKm - lastDist < 0.12) continue;
+        const delta = normalizeAngleDelta(
+          computeBearing(pts[i - step].lat, pts[i - step].lon, pts[i].lat, pts[i].lon),
+          computeBearing(pts[i].lat, pts[i].lon, pts[i + step].lat, pts[i + step].lon)
+        );
+        if (Math.abs(delta) >= minAngleDeg) {
+          let label = delta > 125 ? "Épingle droite" : delta < -125 ? "Épingle gauche" : delta > 70 ? "Droite serré" : delta < -70 ? "Gauche serré" : delta > 0 ? "Droite" : "Gauche";
+          cases.push({ type: "turn", index: i, distKm: dKm, lat: pts[i].lat, lon: pts[i].lon, ele: pts[i].ele, turnDeg: delta, label });
+          lastDist = dKm;
+        }
+      }
+      const last = pts.length - 1;
+      if (cases[cases.length - 1].index !== last) {
+        cases.push({ type: "finish", index: last, distKm: data.totalDist, lat: pts[last].lat, lon: pts[last].lon, ele: pts[last].ele, turnDeg: 0, label: "ARRIVÉE" });
+      }
+      return cases;
+    }
+
+    function buildTulipeSvg(turnDeg, type) {
+      if (type === "start") {
+        return `<svg viewBox="0 0 120 96" class="w-full h-full mx-auto"><rect x="24" y="34" width="72" height="30" fill="#fff" stroke="#000" stroke-width="2.5"/><text x="60" y="53" text-anchor="middle" font-size="11" font-weight="800" fill="#000">DÉPART</text><path d="M60 34 L60 14" stroke="#000" stroke-width="3.5"/><polygon points="60,6 52,18 68,18" fill="#000"/><circle cx="60" cy="78" r="5" fill="#000"/><line x1="60" y1="64" x2="60" y2="78" stroke="#000" stroke-width="3"/></svg>`;
+      }
+      if (type === "finish") {
+        return `<svg viewBox="0 0 120 96" class="w-full h-full mx-auto"><line x1="60" y1="88" x2="60" y2="54" stroke="#000" stroke-width="3.5"/><circle cx="60" cy="84" r="4.5" fill="#000"/><rect x="26" y="24" width="68" height="30" fill="#fff" stroke="#000" stroke-width="2.5"/><text x="60" y="43" text-anchor="middle" font-size="11" font-weight="900" fill="#000">ARRIVÉE</text></svg>`;
+      }
+      const rad = (Math.max(-155, Math.min(155, turnDeg)) * Math.PI) / 180;
+      const ex = 60 + Math.sin(rad) * 34, ey = 50 - Math.cos(rad) * 34;
+      const p1x = ex + Math.sin(rad + Math.PI * 0.82) * 10, p1y = ey - Math.cos(rad + Math.PI * 0.82) * 10;
+      const p2x = ex + Math.sin(rad - Math.PI * 0.82) * 10, p2y = ey - Math.cos(rad - Math.PI * 0.82) * 10;
+      return `<svg viewBox="0 0 120 96" class="w-full h-full mx-auto"><line x1="60" y1="88" x2="60" y2="50" stroke="#000" stroke-width="3.6" stroke-linecap="round"/><circle cx="60" cy="84" r="4.5" fill="#000"/><line x1="60" y1="50" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="#000" stroke-width="3.6" stroke-linecap="round"/><polygon points="${ex.toFixed(1)},${ey.toFixed(1)} ${p1x.toFixed(1)},${p1y.toFixed(1)} ${p2x.toFixed(1)},${p2y.toFixed(1)}" fill="#000"/></svg>`;
+    }
+
+    function renderDangerBadge(ic) {
+      if (ic === "!") return `<span class="inline-flex items-center justify-center w-6 h-6 rounded border-2 border-black font-black text-sm">!</span>`;
+      if (ic === "STOP") return `<span class="inline-flex items-center px-1.5 py-0.5 bg-red-600 text-white rounded text-[9px] font-black">STOP</span>`;
+      if (ic === "RAZ") return `<span class="inline-flex items-center justify-center w-8 h-8 rounded-full border-2 border-red-600 text-red-600 text-[8px] font-black leading-tight text-center">RAZ<br/>KM</span>`;
+      if (ic === "AD/G") return `<span class="inline-flex items-center px-1 py-0.5 border-2 border-black text-[9px] font-black">AD/G</span>`;
+      if (ic === "SP98") return `<span class="inline-flex items-center px-1 py-0.5 bg-black text-white text-[9px] font-bold rounded">SP98</span>`;
+      return "";
+    }
+
+    function renderLiveTulipePanel() {
+      const list = document.getElementById("live-tulipe-list");
+      if (!routeData) return;
+      currentTulipeCases = detectTulipeCases(routeData, tulipeThresholdDeg);
+      list.innerHTML = currentTulipeCases.map((c, idx) => {
+        const partiel = c.distKm - (idx > 0 ? currentTulipeCases[idx - 1].distKm : 0);
+        const k = `${c.index}`;
+        if (!tulipeNotesStore[k]) tulipeNotesStore[k] = { text: c.type === "start" ? "Départ — RAZ" : c.type === "finish" ? "Arrivée" : c.label, icon: c.type === "start" ? "RAZ" : "" };
+        const n = tulipeNotesStore[k];
+        return `
+          <div class="live-rb-case p-2 grid grid-cols-12 gap-1.5 items-center" data-live-idx="${idx}" data-track-idx="${c.index}">
+            <div class="col-span-4 border-r border-slate-300 pr-1.5">
+              <div class="flex items-center justify-between">
+                <span class="w-5 h-5 rounded bg-black text-white text-[10px] font-black inline-flex items-center justify-center">${idx + 1}</span>
+                <span class="text-sm font-black font-mono-hud">${fmtFr(c.distKm, 2)}</span>
+              </div>
+              <div class="text-[9px] font-mono-hud text-slate-600 mt-1">P ${fmtFr(partiel, 2)} km</div>
+            </div>
+            <div class="col-span-4 h-12">${buildTulipeSvg(c.turnDeg, c.type)}</div>
+            <div class="col-span-4 pl-1 flex flex-col gap-0.5">
+              <div class="flex items-start justify-between gap-1">
+                <span class="text-[10px] font-extrabold text-slate-900 leading-tight">${n.text}</span>
+                ${renderDangerBadge(n.icon)}
+              </div>
+              <span class="text-[9px] font-mono-hud text-slate-500">${c.ele !== null ? `${Math.round(c.ele)}m` : ""}</span>
+            </div>
+          </div>`;
+      }).join("");
+
+      list.querySelectorAll(".live-rb-case").forEach((el) => {
+        el.addEventListener("click", () => {
+          const tIdx = Number(el.dataset.trackIdx), lIdx = Number(el.dataset.liveIdx);
+          progress = tIdx;
+          renderAtProgress(progress);
+          map.panTo([routeData.points[tIdx].lat, routeData.points[tIdx].lon], { animate: true });
+          setActiveLiveCard(lIdx, false);
+        });
+      });
+    }
+
+    function setActiveLiveCard(idx, shouldScroll = true) {
+      if (idx === lastActiveLiveIdx) return;
+      lastActiveLiveIdx = idx;
+      const counter = document.getElementById("live-case-counter");
+      if (counter && currentTulipeCases.length) counter.textContent = `${idx + 1}/${currentTulipeCases.length}`;
+      const list = document.getElementById("live-tulipe-list");
+      list.querySelectorAll(".is-active").forEach((el) => el.classList.remove("is-active"));
+      const target = list.querySelector(`.live-rb-case[data-live-idx="${idx}"]`);
+      if (target) {
+        target.classList.add("is-active");
+        if (shouldScroll && document.body.classList.contains("view-split")) target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+
+    function syncLiveTulipeHighlight(distKm) {
+      if (!currentTulipeCases.length) return;
+      let idx = 0;
+      for (let i = 0; i < currentTulipeCases.length; i++) {
+        if (distKm >= currentTulipeCases[i].distKm - 0.02) idx = i; else break;
+      }
+      setActiveLiveCard(idx, true);
+    }
+
+    function renderTulipeRoadbook() {
+      const container = document.getElementById("tulipe-pages-container");
+      if (!routeData) return;
+      const cases = detectTulipeCases(routeData, tulipeThresholdDeg);
+      document.getElementById("tulipe-case-count").textContent = `${cases.length} cases`;
+      const rowsPerPage = 6, totalPages = Math.ceil(cases.length / rowsPerPage);
+      let html = "";
+
+      for (let p = 0; p < totalPages; p++) {
+        const slice = cases.slice(p * rowsPerPage, (p + 1) * rowsPerPage);
+        html += `<div class="rb-sheet rounded-xl p-3 sm:p-5" style="page-break-after:${p < totalPages - 1 ? "always" : "auto"};">
+          <div class="grid grid-cols-12 border-2 border-black border-b-0 text-xs font-bold">
+            <div class="col-span-2 p-2 border-r-2 border-black text-center">PAGE <div class="text-lg font-black">${p + 1}</div></div>
+            <div class="col-span-7 p-2 border-r-2 border-black text-center uppercase">${routeData.name}<div class="text-[10px] font-normal">Seuil ${tulipeThresholdDeg}°</div></div>
+            <div class="col-span-3 p-2 text-center">KM TOTAL<div class="text-base font-black font-mono-hud">${fmtFr(routeData.totalDist, 2)}</div></div>
+          </div>
+          <table class="rb-table"><tbody>`;
+        slice.forEach((c, i) => {
+          const gIdx = p * rowsPerPage + i;
+          const partiel = c.distKm - (gIdx > 0 ? cases[gIdx - 1].distKm : 0);
+          const k = `${c.index}`;
+          if (!tulipeNotesStore[k]) tulipeNotesStore[k] = { text: c.type === "start" ? "Départ — RAZ" : c.type === "finish" ? "Arrivée" : c.label, icon: c.type === "start" ? "RAZ" : "" };
+          const n = tulipeNotesStore[k];
+          html += `<tr class="rb-row h-28">
+            <td class="w-[28%] p-2 text-center">
+              <div class="text-2xl font-black font-mono-hud">${fmtFr(c.distKm, 2)}</div>
+              <div class="text-[11px] font-bold font-mono-hud border-t border-black mt-1 pt-1 flex justify-between">
+                <span>#${gIdx + 1}</span><span>P ${fmtFr(partiel, 2)}</span>
+              </div>
+            </td>
+            <td class="w-[30%] p-1 h-24">${buildTulipeSvg(c.turnDeg, c.type)}</td>
+            <td class="w-[42%] p-1.5">
+              <div class="flex items-start justify-between gap-1">
+                <textarea data-note-key="${k}" rows="2" class="rb-note-input w-full text-xs font-bold bg-slate-50 border border-dashed border-slate-300 rounded p-1">${n.text}</textarea>
+                <div id="danger-slot-${k}" class="shrink-0">${renderDangerBadge(n.icon)}</div>
+              </div>
+              <div class="no-print flex flex-wrap gap-1 mt-1">
+                ${["", "RAZ", "STOP", "!", "AD/G", "SP98"].map((ic) => `<button data-dk="${k}" data-dv="${ic}" class="rb-db text-[9px] font-bold px-1.5 py-0.5 rounded border ${n.icon === ic ? "bg-black text-white border-black" : "bg-white text-slate-700 border-slate-300"}">${ic || "Aucune"}</button>`).join("")}
+              </div>
+              <div class="text-[9px] font-mono-hud text-slate-700 mt-1 text-right">${toDMS(c.lat, true)} • ${toDMS(c.lon, false)}</div>
+            </td>
+          </tr>`;
+        });
+        html += `</tbody></table></div>`;
+      }
+      container.innerHTML = html;
+
+      container.querySelectorAll(".rb-note-input").forEach((ta) => {
+        ta.addEventListener("input", (e) => { tulipeNotesStore[e.target.dataset.noteKey].text = e.target.value; });
+      });
+      container.querySelectorAll(".rb-db").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          const k = e.target.dataset.dk, v = e.target.dataset.dv;
+          tulipeNotesStore[k].icon = v;
+          document.getElementById(`danger-slot-${k}`).innerHTML = renderDangerBadge(v);
+          container.querySelectorAll(`.rb-db[data-dk="${k}"]`).forEach((b) => {
+            b.className = `rb-db text-[9px] font-bold px-1.5 py-0.5 rounded border ${b.dataset.dv === v ? "bg-black text-white border-black" : "bg-white text-slate-700 border-slate-300"}`;
+          });
+        });
+      });
+    }
+
+    // =========================================================================
+    // 7. CONTRÔLES UI
+    // =========================================================================
+    function setViewMode(mode) {
+      document.body.classList.toggle("view-split", mode === "split");
+      document.getElementById("btn-view-map").className = mode === "map" ? "px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-700 text-white" : "px-2 py-1 rounded-lg text-[10px] font-semibold text-slate-300";
+      document.getElementById("btn-view-split").className = mode === "split" ? "px-2 py-1 rounded-lg text-[10px] font-bold bg-orange-500 text-slate-950" : "px-2 py-1 rounded-lg text-[10px] font-semibold text-orange-300";
+      if (mode === "split") { renderLiveTulipePanel(); lastActiveLiveIdx = -1; if (routeData) syncLiveTulipeHighlight(routeData.cumDist[Math.floor(progress)] || 0); }
+      setTimeout(() => { map.invalidateSize(); fitRouteSmart(); }, 280);
+    }
+
+    document.getElementById("btn-view-map").addEventListener("click", () => setViewMode("map"));
+    document.getElementById("btn-view-split").addEventListener("click", () => setViewMode("split"));
+    document.getElementById("btn-close-split").addEventListener("click", () => setViewMode("map"));
+    document.getElementById("btn-open-tulipe").addEventListener("click", () => { setPlaying(false); renderTulipeRoadbook(); document.getElementById("tulipe-overlay").classList.remove("hidden"); });
+    document.getElementById("btn-live-to-a4").addEventListener("click", () => { setPlaying(false); renderTulipeRoadbook(); document.getElementById("tulipe-overlay").classList.remove("hidden"); });
+    document.getElementById("btn-close-tulipe").addEventListener("click", () => document.getElementById("tulipe-overlay").classList.add("hidden"));
+    document.getElementById("btn-print-tulipe").addEventListener("click", () => window.print());
+    document.getElementById("tulipe-angle-slider").addEventListener("input", (e) => {
+      tulipeThresholdDeg = Number(e.target.value);
+      document.getElementById("tulipe-angle-val").textContent = `${tulipeThresholdDeg}°`;
+      renderTulipeRoadbook();
+      renderLiveTulipePanel();
+    });
+
+    document.getElementById("btn-toggle-details").addEventListener("click", () => {
+      document.getElementById("hud-details-drawer").classList.toggle("hidden");
+      document.getElementById("chevron-details").classList.toggle("rotate-180");
+    });
+
+    const vehicleDropdown = document.getElementById("vehicle-dropdown");
+    document.getElementById("btn-vehicle-menu").addEventListener("click", (e) => { e.stopPropagation(); vehicleDropdown.classList.toggle("hidden"); });
+    document.addEventListener("click", () => vehicleDropdown.classList.add("hidden"));
+
+    function applyVehicle(key) {
+      const v = VEHICLES[key];
+      document.getElementById("vehicle-logo-container").innerHTML = v.svg;
+      document.getElementById("vehicle-brand").textContent = v.brand;
+      document.getElementById("vehicle-model").textContent = v.model;
+      vehicleDropdown.classList.add("hidden");
+    }
+    document.querySelectorAll(".vehicle-btn").forEach((b) => b.addEventListener("click", () => applyVehicle(b.dataset.vehicle)));
+
+    document.querySelectorAll(".map-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (currentTile) map.removeLayer(currentTile);
+        currentTile = tileLayers[btn.dataset.map].addTo(map);
+        document.querySelectorAll(".map-btn").forEach((b) => b.className = "map-btn text-[10px] sm:text-[11px] font-semibold py-1.5 rounded-lg text-slate-400 hover:text-white transition");
+        btn.className = "map-btn text-[10px] sm:text-[11px] font-bold py-1.5 rounded-lg bg-slate-700 text-white transition";
+      });
+    });
+
+    document.getElementById("btn-play").addEventListener("click", () => setPlaying(!isPlaying));
+    document.getElementById("btn-reset").addEventListener("click", () => { setPlaying(false); progress = 0; renderAtProgress(0); fitRouteSmart(); });
+    document.getElementById("btn-zoom-in").addEventListener("click", () => map.zoomIn());
+    document.getElementById("btn-zoom-out").addEventListener("click", () => map.zoomOut());
+    document.querySelectorAll(".speed-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        speedMultiplier = Number(btn.dataset.speed);
+        document.querySelectorAll(".speed-btn").forEach((b) => b.className = "speed-btn text-[10px] font-mono-hud font-semibold px-1.5 py-1 rounded-lg text-slate-400 hover:text-white");
+        btn.className = "speed-btn text-[10px] font-mono-hud font-bold px-1.5 py-1 rounded-lg bg-slate-700 text-white";
+      });
+    });
+
+    // Mode Zoom 3D & Suivi caméra
+    const btn3D = document.getElementById("btn-toggle-3d");
+    const btnFollow = document.getElementById("btn-toggle-follow");
+
+    function updateFollowButtonUI() {
+      btnFollow.className = followCamera
+        ? "flex items-center gap-1 px-2 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 text-[10px] font-bold transition"
+        : "flex items-center gap-1 px-2 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[10px] font-semibold transition";
+    }
+
+    btn3D.addEventListener("click", () => {
+      is3DMode = !is3DMode;
+      document.body.classList.toggle("mode-3d", is3DMode);
+      btn3D.className = is3DMode
+        ? "flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-cyan-500 text-slate-950 border border-cyan-400 text-[10px] font-extrabold transition shadow-[0_0_14px_rgba(34,211,238,0.45)]"
+        : "flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-cyan-300 border border-cyan-500/40 text-[10px] font-extrabold transition";
+      if (is3DMode) {
+        followCamera = true;
+        updateFollowButtonUI();
+        if (routeData) {
+          const idx = Math.floor(progress);
+          const pt = routeData.points[idx];
+          map.setView([pt.lat, pt.lon], Math.max(map.getZoom(), 17), { animate: true });
+        }
+      } else {
+        setTimeout(() => { map.invalidateSize(); fitRouteSmart(); }, 420);
+      }
+    });
+
+    btnFollow.addEventListener("click", () => {
+      followCamera = !followCamera;
+      updateFollowButtonUI();
+      if (followCamera && routeData) {
+        const pt = routeData.points[Math.floor(progress)];
+        map.panTo([pt.lat, pt.lon], { animate: true });
+      }
+    });
+
+    // Sélecteur d'icône de traçage
+    const iconDropdown = document.getElementById("icon-dropdown");
+    const iconPreview = document.getElementById("current-icon-preview");
+    function applyRiderIcon(key) {
+      currentIconKey = key;
+      const cfg = RIDER_ICONS[key] || RIDER_ICONS.arrow;
+      iconPreview.innerHTML = cfg.svg;
+      if (riderMarker) riderMarker.setIcon(buildRiderDivIcon());
+      document.querySelectorAll(".icon-choice-btn").forEach((b) => {
+        const active = b.dataset.icon === key;
+        b.className = active
+          ? "icon-choice-btn flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-white bg-slate-700 transition"
+          : "icon-choice-btn flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-slate-300 hover:bg-slate-800 transition";
+      });
+      iconDropdown.classList.add("hidden");
+      if (routeData) renderAtProgress(progress);
+    }
+    document.getElementById("btn-icon-menu").addEventListener("click", (e) => {
+      e.stopPropagation();
+      iconDropdown.classList.toggle("hidden");
+    });
+    document.addEventListener("click", () => iconDropdown.classList.add("hidden"));
+    document.querySelectorAll(".icon-choice-btn").forEach((b) => {
+      b.addEventListener("click", () => applyRiderIcon(b.dataset.icon));
+    });
+
+    document.getElementById("btn-obs").addEventListener("click", () => document.body.classList.toggle("obs-clean"));
+    document.getElementById("btn-fullscreen").addEventListener("click", () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    });
+    window.addEventListener("keydown", (e) => {
+      if (["TEXTAREA", "INPUT"].includes(e.target.tagName)) return;
+      if (e.key.toLowerCase() === "h") document.body.classList.toggle("obs-clean");
+      if (e.code === "Space" && e.target.tagName !== "BUTTON") { e.preventDefault(); setPlaying(!isPlaying); }
+    });
+
+    // Scrubber temporel
+    function seekByFraction(frac) {
+      if (!routeData || !routeData.totalDist) return;
+      const target = Math.max(0, Math.min(1, frac)) * routeData.totalDist;
+      let idx = 0;
+      for (let i = 0; i < routeData.cumDist.length - 1; i++) {
+        if (target >= routeData.cumDist[i] && target <= routeData.cumDist[i + 1]) {
+          const seg = routeData.cumDist[i + 1] - routeData.cumDist[i];
+          idx = i + (seg > 0 ? (target - routeData.cumDist[i]) / seg : 0);
+          break;
+        }
+      }
+      progress = target >= routeData.totalDist ? routeData.points.length - 1 : idx;
+      renderAtProgress(progress);
+    }
+    const bar = document.getElementById("progress-bar-container");
+    let dragging = false;
+    bar.addEventListener("pointerdown", (e) => { dragging = true; bar.setPointerCapture(e.pointerId); const r = bar.getBoundingClientRect(); seekByFraction((e.clientX - r.left) / r.width); });
+    bar.addEventListener("pointermove", (e) => { if (!dragging) return; const r = bar.getBoundingClientRect(); seekByFraction((e.clientX - r.left) / r.width); });
+    bar.addEventListener("pointerup", () => { dragging = false; });
+
+    window.addEventListener("resize", () => routeData && setTimeout(fitRouteSmart, 150));
+
+    // =========================================================================
+    // 8. EXPORT VIDÉO NATIF (MP4 / WebM) VIA getDisplayMedia + MediaRecorder
+    // =========================================================================
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let recStream = null;
+    let recTimerInterval = null;
+    let recSeconds = 0;
+
+    function pickBestVideoMime() {
+      if (typeof MediaRecorder === "undefined") return { mime: "", ext: "webm", label: "WebM" };
+      const candidates = [
+        { mime: "video/mp4;codecs=avc1", ext: "mp4", label: "MP4" },
+        { mime: "video/mp4", ext: "mp4", label: "MP4" },
+        { mime: "video/webm;codecs=vp9", ext: "webm", label: "WebM" },
+        { mime: "video/webm", ext: "webm", label: "WebM" }
+      ];
+      for (const c of candidates) {
+        if (MediaRecorder.isTypeSupported(c.mime)) return c;
+      }
+      return { mime: "", ext: "webm", label: "WebM" };
+    }
+
+    function formatRecTime(sec) {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+
+    function slugifyFilename(name) {
+      return (name || "roadbook")
+        .toLowerCase()
+        .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "") || "roadbook";
+    }
+
+    function stopVideoRecording() {
+      if (recTimerInterval) {
+        clearInterval(recTimerInterval);
+        recTimerInterval = null;
+      }
+      document.getElementById("rec-indicator").classList.add("hidden");
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        mediaRecorder.stop();
+      }
+      if (recStream) {
+        recStream.getTracks().forEach((t) => t.stop());
+        recStream = null;
+      }
+    }
+
+    async function startVideoRecording() {
+      if (mediaRecorder && mediaRecorder.state === "recording") {
+        stopVideoRecording();
+        return;
+      }
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia || typeof MediaRecorder === "undefined") {
+        document.getElementById("rec-fallback-modal").classList.remove("hidden");
+        return;
+      }
+
+      try {
+        recStream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: 30 },
+          audio: false
+        });
+
+        const chosen = pickBestVideoMime();
+        recordedChunks = [];
+        mediaRecorder = chosen.mime
+          ? new MediaRecorder(recStream, { mimeType: chosen.mime })
+          : new MediaRecorder(recStream);
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+        };
+
+        mediaRecorder.onstop = () => {
+          if (!recordedChunks.length) return;
+          const blobType = chosen.mime || recordedChunks[0].type || "video/webm";
+          const blob = new Blob(recordedChunks, { type: blobType });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `roadbook_${slugifyFilename(routeData?.name)}.${chosen.ext}`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+        };
+
+        // Si l'utilisateur clique sur "Arrêter le partage" dans le navigateur
+        recStream.getVideoTracks()[0].addEventListener("ended", () => {
+          if (mediaRecorder && mediaRecorder.state === "recording") stopVideoRecording();
+        });
+
+        mediaRecorder.start(250);
+        recSeconds = 0;
+        document.getElementById("rec-timer").textContent = "00:00";
+        document.getElementById("rec-format-badge").textContent = chosen.label;
+        document.getElementById("rec-indicator").classList.remove("hidden");
+
+        recTimerInterval = setInterval(() => {
+          recSeconds++;
+          document.getElementById("rec-timer").textContent = formatRecTime(recSeconds);
+        }, 1000);
+      } catch (err) {
+        if (err && (err.name === "NotAllowedError" || err.name === "AbortError")) return;
+        document.getElementById("rec-fallback-modal").classList.remove("hidden");
+      }
+    }
+
+    document.getElementById("btn-record-video").addEventListener("click", startVideoRecording);
+    document.getElementById("btn-stop-rec").addEventListener("click", stopVideoRecording);
+
+    const recFallbackModal = document.getElementById("rec-fallback-modal");
+    document.getElementById("btn-close-rec-fallback").addEventListener("click", () => recFallbackModal.classList.add("hidden"));
+    document.getElementById("btn-cancel-rec-fallback").addEventListener("click", () => recFallbackModal.classList.add("hidden"));
+    document.getElementById("btn-start-clean-autoplay").addEventListener("click", () => {
+      recFallbackModal.classList.add("hidden");
+      document.body.classList.add("obs-clean");
+      document.documentElement.requestFullscreen?.();
+      if (routeData) {
+        progress = 0;
+        renderAtProgress(0);
+        setPlaying(true);
+      }
+    });
+
+    // Initialisation par défaut
+    applyVehicle("harley");
+    applyRiderIcon("arrow");
+    processGpxText(DEMO_GPX_XML, "Balade Herseaux 15 KM", true);
+
+    // =========================================================================
+    // 9. ONGLET MÉTÉO DU JOUR DE LA VIDÉO (API Open-Meteo sans clé)
+    // =========================================================================
+    function decodeWmoWeather(code) {
+      if (code === 0) return { emoji: "☀️", label: "Ciel dégagé" };
+      if (code <= 2) return { emoji: "🌤️", label: "Partiellement nuageux" };
+      if (code === 3) return { emoji: "☁️", label: "Couvert" };
+      if (code <= 48) return { emoji: "🌫️", label: "Brouillard" };
+      if (code <= 57) return { emoji: "🌦️", label: "Bruine" };
+      if (code <= 67) return { emoji: "🌧️", label: "Pluie" };
+      if (code <= 77) return { emoji: "❄️", label: "Neige" };
+      if (code <= 82) return { emoji: "🌧️", label: "Averses" };
+      if (code <= 86) return { emoji: "🌨️", label: "Averses de neige" };
+      return { emoji: "⛈️", label: "Orage" };
+    }
+
+    async function fetchWeatherForDay(dateStr) {
+      if (!routeData || !routeData.points.length) return;
+      const lat = routeData.points[0].lat.toFixed(4);
+      const lon = routeData.points[0].lon.toFixed(4);
+      const statusEl = document.getElementById("weather-status");
+      statusEl.textContent = "Chargement de la météo...";
+      statusEl.classList.remove("hidden");
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const isPast = dateStr < todayStr;
+      const baseUrl = isPast
+        ? "https://archive-api.open-meteo.com/v1/archive"
+        : "https://api.open-meteo.com/v1/forecast";
+      const url = `${baseUrl}?latitude=${lat}&longitude=${lon}&start_date=${dateStr}&end_date=${dateStr}&daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max,precipitation_sum,sunshine_duration&timezone=auto`;
+
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error("API indisponible");
+        const json = await res.json();
+        const d = json.daily;
+        if (!d || !d.time || !d.time.length) throw new Error("Aucune donnée pour cette date");
+
+        const wmo = decodeWmoWeather(d.weather_code[0]);
+        const tMax = d.temperature_2m_max[0] !== null ? Math.round(d.temperature_2m_max[0]) : "--";
+        const tMin = d.temperature_2m_min[0] !== null ? Math.round(d.temperature_2m_min[0]) : "--";
+        const wind = d.wind_speed_10m_max[0] !== null ? Math.round(d.wind_speed_10m_max[0]) : "--";
+        const precip = d.precipitation_sum[0] !== null ? Number(d.precipitation_sum[0]).toFixed(1) : "0.0";
+        const sunH = d.sunshine_duration && d.sunshine_duration[0] !== null
+          ? (d.sunshine_duration[0] / 3600).toFixed(1)
+          : "--";
+
+        document.getElementById("weather-modal-emoji").textContent = wmo.emoji;
+        document.getElementById("weather-desc-text").textContent = wmo.label;
+        document.getElementById("weather-date-label").textContent = dateStr.split("-").reverse().join("/");
+        document.getElementById("weather-temp-max").textContent = tMax;
+        document.getElementById("weather-temp-min").textContent = tMin;
+        document.getElementById("weather-wind-max").textContent = wind;
+        document.getElementById("weather-precip").textContent = precip;
+        document.getElementById("weather-sun").textContent = sunH;
+
+        // Mise à jour badge HUD vidéo
+        document.getElementById("weather-hud-icon").textContent = wmo.emoji;
+        document.getElementById("weather-hud-temp").textContent = tMax;
+        document.getElementById("weather-hud-desc").textContent = wmo.label;
+        document.getElementById("weather-hud-wind").textContent = wind;
+        document.getElementById("weather-hud-date").textContent = dateStr.split("-").reverse().join("/");
+        if (document.getElementById("chk-show-weather-hud").checked) {
+          document.getElementById("weather-hud-pill").classList.remove("hidden");
+        }
+
+        statusEl.classList.add("hidden");
+      } catch (err) {
+        statusEl.textContent = "Impossible de récupérer la météo pour cette date (vérifiez la connexion internet).";
+      }
+    }
+
+    const weatherModal = document.getElementById("weather-modal");
+    document.getElementById("btn-open-weather").addEventListener("click", () => {
+      weatherModal.classList.remove("hidden");
+      const val = document.getElementById("weather-date-input").value;
+      if (val) fetchWeatherForDay(val);
+    });
+    document.getElementById("btn-close-weather").addEventListener("click", () => weatherModal.classList.add("hidden"));
+    document.getElementById("btn-ok-weather").addEventListener("click", () => weatherModal.classList.add("hidden"));
+    document.getElementById("btn-fetch-weather").addEventListener("click", () => {
+      const val = document.getElementById("weather-date-input").value;
+      if (val) fetchWeatherForDay(val);
+    });
+    document.getElementById("chk-show-weather-hud").addEventListener("change", (e) => {
+      document.getElementById("weather-hud-pill").classList.toggle("hidden", !e.target.checked);
+    });
+  </script>
+</body>
+</html>
